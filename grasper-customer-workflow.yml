@@ -1,0 +1,85 @@
+# Sample Grasper workflow for a customer repository.
+# Copy to .github/workflows/grasper.yml and pin GRASPER_VERSION to a
+# release. It downloads the standalone binary — no backend-go, no
+# Grasper server, no model key. Check makes no network calls beyond
+# provisioning; publish is manual-only, from main, with your own
+# GRASPER_NOTION_TOKEN repository secret.
+name: Grasper
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish_proposal:
+        description: "Proposal id to publish, e.g. invite-member-001"
+        required: false
+        default: ""
+        type: string
+      publish_version:
+        description: "Proposal version to publish, e.g. 2"
+        required: false
+        default: ""
+        type: string
+
+env:
+  GRASPER_VERSION: v0.1.0
+  # Public release-only repo: binary + checksums, no source.
+  GRASPER_RELEASE_REPO: vahidygm/grasper-releases
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download grasper
+        run: |
+          curl -fsSL -o /tmp/grasper "https://github.com/${GRASPER_RELEASE_REPO}/releases/download/${GRASPER_VERSION}/grasper-linux-amd64"
+          curl -fsSL -o /tmp/checksums.txt "https://github.com/${GRASPER_RELEASE_REPO}/releases/download/${GRASPER_VERSION}/checksums.txt"
+          cd /tmp && grep 'grasper-linux-amd64' checksums.txt | sha256sum -c -
+          chmod +x /tmp/grasper && /tmp/grasper version
+      - name: Check feature evidence
+        run: |
+          for f in .grasper/*/v1.json; do
+            echo "== $f"
+            /tmp/grasper check --repo . --feature "$f" --commit "$GITHUB_SHA" --fail-on-review
+          done
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_proposal != '' && inputs.publish_version != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: grasper-publish
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Refresh to latest main
+        run: |
+          git fetch origin main
+          git checkout -B main origin/main
+      - name: Download grasper
+        run: |
+          curl -fsSL -o /tmp/grasper "https://github.com/${GRASPER_RELEASE_REPO}/releases/download/${GRASPER_VERSION}/grasper-linux-amd64"
+          curl -fsSL -o /tmp/checksums.txt "https://github.com/${GRASPER_RELEASE_REPO}/releases/download/${GRASPER_VERSION}/checksums.txt"
+          cd /tmp && grep 'grasper-linux-amd64' checksums.txt | sha256sum -c -
+          chmod +x /tmp/grasper && /tmp/grasper version
+      - name: Publish the approved version to Notion
+        env:
+          GRASPER_NOTION_TOKEN: ${{ secrets.GRASPER_NOTION_TOKEN }}
+          GRASPER_PUBLISH_PROPOSAL: ${{ inputs.publish_proposal }}
+          GRASPER_PUBLISH_VERSION: ${{ inputs.publish_version }}
+        run: |
+          /tmp/grasper publish --repo . \
+            --proposal "$GRASPER_PUBLISH_PROPOSAL" \
+            --version "$GRASPER_PUBLISH_VERSION" \
+            --actor-id "github:${{ github.actor_id }}" \
+            --actor-login "${{ github.actor }}"
+      - name: Push the publish receipt
+        if: always()
+        run: git push origin "HEAD:main"
