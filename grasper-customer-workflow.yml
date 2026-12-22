@@ -129,6 +129,15 @@ jobs:
       # job stays read-only and gets no id-token permission.
       id-token: write
     steps:
+      # Fix round R3: publish re-runs are disabled. A re-run would
+      # inherit the original dispatch inputs; publishing requires a
+      # fresh dispatch by the product actor. The CLI independently
+      # rejects run_attempt != 1 in the OIDC claims and environment.
+      - name: Refuse publish re-runs (first attempt only)
+        if: github.run_attempt != 1
+        run: |
+          echo "publish re-runs are disabled (run_attempt=${{ github.run_attempt }}); dispatch a fresh Grasper workflow run instead" >&2
+          exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
@@ -195,44 +204,53 @@ jobs:
             echo "== $f"
             "$GRASPER_BIN" check --repo . --feature "$f" --commit "$GRASPER_PRE_SHA" --fail-on-review
           done
-      - name: Publish the approved version to Notion
-        env:
-          GRASPER_NOTION_TOKEN: ${{ secrets.GRASPER_NOTION_TOKEN }}
-          GRASPER_PUBLISH_PROPOSAL: ${{ inputs.publish_proposal }}
-          GRASPER_PUBLISH_VERSION: ${{ inputs.publish_version }}
+      # Fix round R5: credential separation. This step mints the
+      # OIDC token and has NO Notion secret in its environment; the
+      # publish step below has the Notion secret but the OIDC
+      # request credentials are blanked there. The token travels
+      # between steps only as a 0600 file in RUNNER_TEMP.
+      - name: Fetch the GitHub OIDC token (no Notion secret here)
         run: |
           set -euo pipefail
-          # F04/F05: fetch a GitHub OIDC token (audience "grasper")
-          # proving the dispatching actor. It is written to a
-          # private temp file (0600), passed to the CLI by path —
-          # never printed, never on the command line — and removed
-          # when the step ends. Fail closed if the runner did not
-          # provide the OIDC request variables (id-token: write
-          # above is what makes GitHub provide them).
           if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || \
              [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
-            echo "GitHub OIDC is unavailable (id-token: write missing?); refusing to publish without a verified actor" >&2
+            echo "GitHub OIDC is unavailable (id-token: write permission missing?)" >&2
             exit 1
           fi
           OIDC_FILE="$(mktemp "$RUNNER_TEMP/grasper-oidc.XXXXXX")"
           chmod 600 "$OIDC_FILE"
-          trap 'rm -f "$OIDC_FILE"' EXIT
           curl -fsSL \
             -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=grasper" |
             python3 -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["value"])' \
             > "$OIDC_FILE"
           test -s "$OIDC_FILE"
+          echo "GRASPER_OIDC_FILE=$OIDC_FILE" >> "$GITHUB_ENV"
+      - name: Publish the approved version to Notion
+        env:
+          GRASPER_NOTION_TOKEN: ${{ secrets.GRASPER_NOTION_TOKEN }}
+          GRASPER_PUBLISH_PROPOSAL: ${{ inputs.publish_proposal }}
+          GRASPER_PUBLISH_VERSION: ${{ inputs.publish_version }}
+          # The OIDC request credentials are not available to the
+          # publish step or anything it spawns (fix round R5).
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
+          ACTIONS_ID_TOKEN_REQUEST_URL: ""
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$GRASPER_OIDC_FILE"' EXIT
+          test -s "$GRASPER_OIDC_FILE"
           # The actor flags stay as a cross-check: the CLI refuses
-          # if they disagree with the verified OIDC actor, and
-          # authorizes that actor against the roster on main
-          # (product role only) before any Notion call.
+          # if they disagree with the verified OIDC actor, binds the
+          # token to this repository id + workflow file + main +
+          # run_attempt 1, and authorizes that actor against the
+          # roster on main (product role only) before any Notion
+          # call.
           "$GRASPER_BIN" publish --repo . \
             --proposal "$GRASPER_PUBLISH_PROPOSAL" \
             --version "$GRASPER_PUBLISH_VERSION" \
             --actor-id "github:${{ github.actor_id }}" \
             --actor-login "${{ github.actor }}" \
-            --oidc-token-file "$OIDC_FILE"
+            --oidc-token-file "$GRASPER_OIDC_FILE"
       - name: Push the publish receipt
         # Runs even when publish failed (exit 3 = conflict), so a
         # conflict receipt commit is not lost — but the script
@@ -243,6 +261,8 @@ jobs:
         env:
           GRASPER_PUBLISH_PROPOSAL: ${{ inputs.publish_proposal }}
           GRASPER_PUBLISH_VERSION: ${{ inputs.publish_version }}
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
+          ACTIONS_ID_TOKEN_REQUEST_URL: ""
         run: |
           set -euo pipefail
           PRE="${GRASPER_PRE_SHA:-}"
@@ -320,6 +340,20 @@ jobs:
                   or not isinstance(actor, dict)
                   or actor.get("role") != "product"):
               fail("receipt does not record a verified product identity")
+          # Fix round R1/R3: the receipt must carry durable identity
+          # evidence matching its source; an Actions receipt must be
+          # from a first-attempt run.
+          evidence = receipt.get("identityEvidence")
+          if not isinstance(evidence, dict):
+              fail("receipt carries no identity evidence")
+          if receipt["identitySource"] == "github-actions":
+              if (evidence.get("type") != "github-oidc"
+                      or evidence.get("runAttempt") != 1
+                      or not evidence.get("jti")
+                      or not evidence.get("repositoryId")):
+                  fail("receipt Actions evidence is not a first-attempt OIDC record")
+          elif evidence.get("type") != "web-assertion" or not evidence.get("assertion"):
+              fail("receipt web evidence is not a signed assertion record")
           # R7: match the CLI receipt contract exactly — supported
           # schemaVersion, positive integer seq, canonical %03d
           # filename for that seq (1000.json after 999), and seq
