@@ -62,7 +62,8 @@ jobs:
           chmod +x "$DIR/grasper-linux-amd64"
           # R6: the downloaded binary must report the pinned version
           # before it is trusted as GRASPER_BIN.
-          test "$("$DIR/grasper-linux-amd64" version)" = "grasper $GRASPER_VERSION"
+          ACTUAL_VERSION="$("$DIR/grasper-linux-amd64" version)"
+          test "$ACTUAL_VERSION" = "grasper $GRASPER_VERSION"
           echo "GRASPER_BIN=$DIR/grasper-linux-amd64" >> "$GITHUB_ENV"
       - name: Check feature evidence
         run: |
@@ -117,7 +118,8 @@ jobs:
           chmod +x "$DIR/grasper-linux-amd64"
           # R6: the downloaded binary must report the pinned version
           # before it is trusted as GRASPER_BIN.
-          test "$("$DIR/grasper-linux-amd64" version)" = "grasper $GRASPER_VERSION"
+          ACTUAL_VERSION="$("$DIR/grasper-linux-amd64" version)"
+          test "$ACTUAL_VERSION" = "grasper $GRASPER_VERSION"
           echo "GRASPER_BIN=$DIR/grasper-linux-amd64" >> "$GITHUB_ENV"
       - name: Publish the approved version to Notion
         env:
