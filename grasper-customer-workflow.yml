@@ -43,10 +43,26 @@ jobs:
           curl -fsSL -o "$DIR/grasper-linux-amd64" "$BASE/grasper-linux-amd64"
           curl -fsSL -o "$DIR/checksums.txt" "$BASE/checksums.txt"
           cd "$DIR"
+          # R3: validate the whole manifest first. Exactly five
+          # records in "<sha256>  <name>" format naming each release
+          # binary once; a contradictory record in any other format
+          # (e.g. sha256sum binary mode "*name") fails here instead
+          # of being silently skipped by the record selection below.
+          awk '
+            !/^[0-9a-f]{64}  [A-Za-z0-9._-]+$/ { bad=1 }
+            { name=$2; if (seen[name]++) bad=1; count++ }
+            END {
+              split("grasper-linux-amd64 grasper-linux-arm64 grasper-darwin-amd64 grasper-darwin-arm64 grasper-windows-amd64.exe", want, " ")
+              if (count != 5) bad=1
+              for (i in want) if (!(want[i] in seen)) bad=1
+              exit bad
+            }' checksums.txt
           test "$(grep -c '  grasper-linux-amd64$' checksums.txt)" = 1
           grep '  grasper-linux-amd64$' checksums.txt | sha256sum -c -
           chmod +x "$DIR/grasper-linux-amd64"
-          "$DIR/grasper-linux-amd64" version
+          # R6: the downloaded binary must report the pinned version
+          # before it is trusted as GRASPER_BIN.
+          test "$("$DIR/grasper-linux-amd64" version)" = "grasper $GRASPER_VERSION"
           echo "GRASPER_BIN=$DIR/grasper-linux-amd64" >> "$GITHUB_ENV"
       - name: Check feature evidence
         run: |
@@ -82,10 +98,26 @@ jobs:
           curl -fsSL -o "$DIR/grasper-linux-amd64" "$BASE/grasper-linux-amd64"
           curl -fsSL -o "$DIR/checksums.txt" "$BASE/checksums.txt"
           cd "$DIR"
+          # R3: validate the whole manifest first. Exactly five
+          # records in "<sha256>  <name>" format naming each release
+          # binary once; a contradictory record in any other format
+          # (e.g. sha256sum binary mode "*name") fails here instead
+          # of being silently skipped by the record selection below.
+          awk '
+            !/^[0-9a-f]{64}  [A-Za-z0-9._-]+$/ { bad=1 }
+            { name=$2; if (seen[name]++) bad=1; count++ }
+            END {
+              split("grasper-linux-amd64 grasper-linux-arm64 grasper-darwin-amd64 grasper-darwin-arm64 grasper-windows-amd64.exe", want, " ")
+              if (count != 5) bad=1
+              for (i in want) if (!(want[i] in seen)) bad=1
+              exit bad
+            }' checksums.txt
           test "$(grep -c '  grasper-linux-amd64$' checksums.txt)" = 1
           grep '  grasper-linux-amd64$' checksums.txt | sha256sum -c -
           chmod +x "$DIR/grasper-linux-amd64"
-          "$DIR/grasper-linux-amd64" version
+          # R6: the downloaded binary must report the pinned version
+          # before it is trusted as GRASPER_BIN.
+          test "$("$DIR/grasper-linux-amd64" version)" = "grasper $GRASPER_VERSION"
           echo "GRASPER_BIN=$DIR/grasper-linux-amd64" >> "$GITHUB_ENV"
       - name: Publish the approved version to Notion
         env:
