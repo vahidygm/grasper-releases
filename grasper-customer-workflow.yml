@@ -129,6 +129,16 @@ jobs:
       # job stays read-only and gets no id-token permission.
       id-token: write
     steps:
+      # GitHub's OIDC token carries no triggering_actor claim, so
+      # the triggering-actor check lives here in the workflow
+      # context: a run re-triggered by someone other than the
+      # original actor never publishes. The CLI independently
+      # requires run_attempt == 1 in the signed OIDC claims.
+      - name: Refuse publish when triggering actor differs
+        if: github.triggering_actor != github.actor
+        run: |
+          echo "publish refused: triggering actor differs from the original actor; dispatch a fresh Grasper workflow run instead" >&2
+          exit 1
       # Fix round R3: publish re-runs are disabled. A re-run would
       # inherit the original dispatch inputs; publishing requires a
       # fresh dispatch by the product actor. The CLI independently
@@ -236,6 +246,7 @@ jobs:
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
           ACTIONS_ID_TOKEN_REQUEST_URL: ""
         run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           set -euo pipefail
           trap 'rm -f "$GRASPER_OIDC_FILE"' EXIT
           test -s "$GRASPER_OIDC_FILE"
@@ -264,6 +275,7 @@ jobs:
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
           ACTIONS_ID_TOKEN_REQUEST_URL: ""
         run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           set -euo pipefail
           PRE="${GRASPER_PRE_SHA:-}"
           if [ -z "$PRE" ]; then
