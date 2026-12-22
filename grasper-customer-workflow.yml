@@ -1,9 +1,15 @@
 # Sample Grasper workflow for a customer repository.
-# Copy to .github/workflows/grasper.yml and pin GRASPER_VERSION to a
-# release. It downloads the standalone binary — no backend-go, no
-# Grasper server, no model key. Check makes no network calls beyond
-# provisioning; publish is manual-only, from main, with your own
-# GRASPER_NOTION_TOKEN repository secret.
+# Copy to .github/workflows/grasper.yml and pin GRASPER_VERSION and
+# GRASPER_BINARY_SHA256 together to a release (see
+# docs/GRASPER_INSTALL.md "Pin the binary digest"). It downloads the
+# standalone binary — no backend-go, no Grasper server, no model key.
+# Check makes no network calls beyond provisioning; publish is
+# manual-only, from main, after the check job passes on the same
+# commit, with your own GRASPER_NOTION_TOKEN repository secret.
+# F03/F10: the binary is authenticated against the digest pinned in
+# this file (not only checksums.txt from the same release), actions
+# are pinned by full SHA, the check job is read-only, and the receipt
+# push happens only when publish actually created a receipt commit.
 name: Grasper
 
 on:
@@ -23,16 +29,26 @@ on:
         default: ""
         type: string
 
+# Least privilege: no default token permissions; each job opts in.
+permissions: {}
+
 env:
   GRASPER_VERSION: v0.1.0
+  # sha256 of grasper-linux-amd64 for GRASPER_VERSION, copied from
+  # the release build summary and reviewed with the version bump.
+  # Empty fails closed: the workflow refuses to run a binary it
+  # cannot authenticate independently of the release repository.
+  GRASPER_BINARY_SHA256: ""
   # Public release-only repo: binary + checksums, no source.
   GRASPER_RELEASE_REPO: vahidygm/grasper-releases
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Download grasper
         run: |
           set -euo pipefail
@@ -58,6 +74,20 @@ jobs:
               exit bad
             }' checksums.txt
           test "$(grep -c '  grasper-linux-amd64$' checksums.txt)" = 1
+          # F03: checksums.txt comes from the same release as the binary,
+          # so it cannot authenticate it alone. GRASPER_BINARY_SHA256 is
+          # pinned in this workflow (reviewed with the version bump) and
+          # is the independent trust anchor: a replaced binary with a
+          # regenerated checksums.txt still fails here. Fail closed
+          # while the pin is unset.
+          printf '%s' "$GRASPER_BINARY_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
+            echo "GRASPER_BINARY_SHA256 is not pinned to a sha256 digest; refusing to run an unauthenticated binary" >&2
+            exit 1
+          }
+          test "$(awk '$2 == "grasper-linux-amd64" {print $1}' checksums.txt)" = "$GRASPER_BINARY_SHA256" || {
+            echo "release checksum for grasper-linux-amd64 does not match the pinned GRASPER_BINARY_SHA256" >&2
+            exit 1
+          }
           grep '  grasper-linux-amd64$' checksums.txt | sha256sum -c -
           chmod +x "$DIR/grasper-linux-amd64"
           # R6: the downloaded binary must report the pinned version
@@ -73,6 +103,9 @@ jobs:
           done
 
   publish:
+    # F10: publish never runs unless the check job passed in this
+    # same workflow run.
+    needs: check
     if: github.event_name == 'workflow_dispatch' && inputs.publish_proposal != '' && inputs.publish_version != '' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency:
@@ -82,13 +115,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - name: Refresh to latest main
         run: |
+          set -euo pipefail
           git fetch origin main
           git checkout -B main origin/main
+          # The exact commit evidence is re-checked on and publish
+          # is based on; the receipt push compares against it.
+          echo "GRASPER_PRE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
       - name: Download grasper
         run: |
           set -euo pipefail
@@ -114,6 +151,20 @@ jobs:
               exit bad
             }' checksums.txt
           test "$(grep -c '  grasper-linux-amd64$' checksums.txt)" = 1
+          # F03: checksums.txt comes from the same release as the binary,
+          # so it cannot authenticate it alone. GRASPER_BINARY_SHA256 is
+          # pinned in this workflow (reviewed with the version bump) and
+          # is the independent trust anchor: a replaced binary with a
+          # regenerated checksums.txt still fails here. Fail closed
+          # while the pin is unset.
+          printf '%s' "$GRASPER_BINARY_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
+            echo "GRASPER_BINARY_SHA256 is not pinned to a sha256 digest; refusing to run an unauthenticated binary" >&2
+            exit 1
+          }
+          test "$(awk '$2 == "grasper-linux-amd64" {print $1}' checksums.txt)" = "$GRASPER_BINARY_SHA256" || {
+            echo "release checksum for grasper-linux-amd64 does not match the pinned GRASPER_BINARY_SHA256" >&2
+            exit 1
+          }
           grep '  grasper-linux-amd64$' checksums.txt | sha256sum -c -
           chmod +x "$DIR/grasper-linux-amd64"
           # R6: the downloaded binary must report the pinned version
@@ -121,6 +172,15 @@ jobs:
           ACTUAL_VERSION="$("$DIR/grasper-linux-amd64" version)"
           test "$ACTUAL_VERSION" = "grasper $GRASPER_VERSION"
           echo "GRASPER_BIN=$DIR/grasper-linux-amd64" >> "$GITHUB_ENV"
+      - name: Re-check feature evidence on the refreshed commit
+        run: |
+          set -euo pipefail
+          # F10: main may have moved since the check job; the SHA
+          # being published is checked again, here, before publish.
+          for f in .grasper/*/v1.json; do
+            echo "== $f"
+            "$GRASPER_BIN" check --repo . --feature "$f" --commit "$GRASPER_PRE_SHA" --fail-on-review
+          done
       - name: Publish the approved version to Notion
         env:
           GRASPER_NOTION_TOKEN: ${{ secrets.GRASPER_NOTION_TOKEN }}
@@ -133,5 +193,26 @@ jobs:
             --actor-id "github:${{ github.actor_id }}" \
             --actor-login "${{ github.actor }}"
       - name: Push the publish receipt
+        # Runs even when publish failed, so a conflict receipt commit
+        # is not lost — but the script pushes only if publish really
+        # created a receipt commit (see below), so a download,
+        # verification, or check failure pushes nothing.
         if: always()
-        run: git push origin "HEAD:main"
+        run: |
+          set -euo pipefail
+          PRE="${GRASPER_PRE_SHA:-}"
+          if [ -z "$PRE" ]; then
+            echo "no refreshed commit recorded; nothing to push"
+            exit 0
+          fi
+          HEAD="$(git rev-parse HEAD)"
+          if [ "$HEAD" = "$PRE" ]; then
+            echo "no receipt commit was created; nothing to push"
+            exit 0
+          fi
+          if git diff --name-only "$PRE" "$HEAD" | grep -qv '^\.grasper/'; then
+            echo "refusing to push: new commits touch files outside .grasper/" >&2
+            git diff --name-only "$PRE" "$HEAD" >&2
+            exit 1
+          fi
+          git push origin "HEAD:main"
