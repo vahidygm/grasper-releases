@@ -34,8 +34,11 @@ permissions: {}
 
 env:
   GRASPER_VERSION: v0.1.0
-  # sha256 of grasper-linux-amd64 for GRASPER_VERSION, copied from
-  # the release build summary and reviewed with the version bump.
+  # sha256 of grasper-linux-amd64 for GRASPER_VERSION. Obtain the
+  # digest for your release version and platform through the
+  # authenticated onboarding channel established with the Grasper
+  # team, and review it together with the version bump. Never copy
+  # it from the release page or checksums.txt being verified.
   # Empty fails closed: the workflow refuses to run a binary it
   # cannot authenticate independently of the release repository.
   GRASPER_BINARY_SHA256: ""
@@ -248,7 +251,7 @@ jobs:
           diff = subprocess.run(["git", "diff", "--name-status", pre, head],
               capture_output=True, text=True, check=True).stdout.strip().splitlines()
           receipt_re = re.compile(
-              rf"^\.grasper/publishes/{re.escape(feature)}/receipts/[0-9]{{3}}\.json$")
+              rf"^\.grasper/publishes/{re.escape(feature)}/receipts/[0-9]{{3,}}\.json$")
           receipts = []
           for line in diff:
               status, _, path = line.partition("\t")
@@ -269,6 +272,25 @@ jobs:
                   or receipt.get("proposalId") != proposal
                   or receipt.get("proposalVersion") != version):
               fail("receipt does not match the requested proposal/version/feature")
+          # R7: match the CLI receipt contract exactly — supported
+          # schemaVersion, positive integer seq, canonical %03d
+          # filename for that seq (1000.json after 999), and seq
+          # exactly one past the highest receipt already on the
+          # checked commit.
+          seq = receipt.get("seq")
+          if (type(receipt.get("schemaVersion")) is not int
+                  or receipt["schemaVersion"] != 1
+                  or type(seq) is not int or seq < 1
+                  or receipts[0].rsplit("/", 1)[-1] != f"{seq:03d}.json"):
+              fail("receipt schemaVersion/seq does not match its filename")
+          existing = subprocess.run(
+              ["git", "ls-tree", "--name-only", pre,
+               f".grasper/publishes/{feature}/receipts/"],
+              capture_output=True, text=True, check=True).stdout.splitlines()
+          prev = [int(m.group(1)) for p in existing
+                  for m in [re.search(r"/([0-9]{3,})\.json$", p)] if m]
+          if seq != (max(prev) + 1 if prev else 1):
+              fail(f"receipt seq {seq} is not the next sequence")
           print(f"validated {receipt['status']} receipt {receipts[0]}")
           PYEOF
           git push origin "HEAD:main"
