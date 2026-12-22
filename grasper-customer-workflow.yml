@@ -35,15 +35,24 @@ jobs:
       - uses: actions/checkout@v4
       - name: Download grasper
         run: |
-          curl -fsSL -o /tmp/grasper "https://github.com/${GRASPER_RELEASE_REPO}/releases/download/${GRASPER_VERSION}/grasper-linux-amd64"
-          curl -fsSL -o /tmp/checksums.txt "https://github.com/${GRASPER_RELEASE_REPO}/releases/download/${GRASPER_VERSION}/checksums.txt"
-          cd /tmp && grep 'grasper-linux-amd64' checksums.txt | sha256sum -c -
-          chmod +x /tmp/grasper && /tmp/grasper version
+          set -euo pipefail
+          # Dedicated empty directory; the asset keeps its original name
+          # so the checksum line names the exact file verified and run.
+          DIR="$(mktemp -d "$RUNNER_TEMP/grasper.XXXXXX")"
+          BASE="https://github.com/${GRASPER_RELEASE_REPO}/releases/download/${GRASPER_VERSION}"
+          curl -fsSL -o "$DIR/grasper-linux-amd64" "$BASE/grasper-linux-amd64"
+          curl -fsSL -o "$DIR/checksums.txt" "$BASE/checksums.txt"
+          cd "$DIR"
+          test "$(grep -c '  grasper-linux-amd64$' checksums.txt)" = 1
+          grep '  grasper-linux-amd64$' checksums.txt | sha256sum -c -
+          chmod +x "$DIR/grasper-linux-amd64"
+          "$DIR/grasper-linux-amd64" version
+          echo "GRASPER_BIN=$DIR/grasper-linux-amd64" >> "$GITHUB_ENV"
       - name: Check feature evidence
         run: |
           for f in .grasper/*/v1.json; do
             echo "== $f"
-            /tmp/grasper check --repo . --feature "$f" --commit "$GITHUB_SHA" --fail-on-review
+            "$GRASPER_BIN" check --repo . --feature "$f" --commit "$GITHUB_SHA" --fail-on-review
           done
 
   publish:
@@ -65,17 +74,26 @@ jobs:
           git checkout -B main origin/main
       - name: Download grasper
         run: |
-          curl -fsSL -o /tmp/grasper "https://github.com/${GRASPER_RELEASE_REPO}/releases/download/${GRASPER_VERSION}/grasper-linux-amd64"
-          curl -fsSL -o /tmp/checksums.txt "https://github.com/${GRASPER_RELEASE_REPO}/releases/download/${GRASPER_VERSION}/checksums.txt"
-          cd /tmp && grep 'grasper-linux-amd64' checksums.txt | sha256sum -c -
-          chmod +x /tmp/grasper && /tmp/grasper version
+          set -euo pipefail
+          # Dedicated empty directory; the asset keeps its original name
+          # so the checksum line names the exact file verified and run.
+          DIR="$(mktemp -d "$RUNNER_TEMP/grasper.XXXXXX")"
+          BASE="https://github.com/${GRASPER_RELEASE_REPO}/releases/download/${GRASPER_VERSION}"
+          curl -fsSL -o "$DIR/grasper-linux-amd64" "$BASE/grasper-linux-amd64"
+          curl -fsSL -o "$DIR/checksums.txt" "$BASE/checksums.txt"
+          cd "$DIR"
+          test "$(grep -c '  grasper-linux-amd64$' checksums.txt)" = 1
+          grep '  grasper-linux-amd64$' checksums.txt | sha256sum -c -
+          chmod +x "$DIR/grasper-linux-amd64"
+          "$DIR/grasper-linux-amd64" version
+          echo "GRASPER_BIN=$DIR/grasper-linux-amd64" >> "$GITHUB_ENV"
       - name: Publish the approved version to Notion
         env:
           GRASPER_NOTION_TOKEN: ${{ secrets.GRASPER_NOTION_TOKEN }}
           GRASPER_PUBLISH_PROPOSAL: ${{ inputs.publish_proposal }}
           GRASPER_PUBLISH_VERSION: ${{ inputs.publish_version }}
         run: |
-          /tmp/grasper publish --repo . \
+          "$GRASPER_BIN" publish --repo . \
             --proposal "$GRASPER_PUBLISH_PROPOSAL" \
             --version "$GRASPER_PUBLISH_VERSION" \
             --actor-id "github:${{ github.actor_id }}" \
